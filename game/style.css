@@ -1,0 +1,24 @@
+html, body {
+  margin: 0;
+  height: 100%;
+  background: #0d2233;
+  overflow: hidden;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#game {
+  /* 1280x800 design resolution, letterboxed to the window at 16:10 */
+  width: min(100vw, 160vh);
+  height: min(62.5vw, 100vh);
+  display: block;
+  background: #2a7fb8;
+  image-rendering: auto;
+  cursor: default;
+}

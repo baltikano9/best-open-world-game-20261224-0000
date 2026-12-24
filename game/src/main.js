@@ -1,134 +1,101 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
+// Entry point: builds the world, then either renders one staged screenshot (?shot=...) or runs the game loop.
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
+import { buildWorld } from './world-builder.js';
+import { createGame, stepGame, seaProximity, addToast } from './game-state.js';
+import { createInput } from './input.js';
+import { createAudio } from './audio-synth.js';
+import { renderPlayFrame } from './render-frame.js';
+import { renderTitleScreen } from './title-screen.js';
+import { stageShot, SHOT_NAMES } from './shot-scenes.js';
 
 const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const shotName = params.get('shot');
+const seed = parseInt(params.get('seed') || '1', 10) || 1;
 
 const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
+const ctx = canvas.getContext('2d');
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
+/** Paints a readable failure on the canvas, so a broken build is obvious instead of a blank screen. */
+function showFailure(error) {
+  console.error(error);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#2b1420';
+  ctx.fillRect(0, 0, 1280, 800);
+  ctx.fillStyle = '#fff4d6';
+  ctx.textAlign = 'center';
+  ctx.font = '700 36px Georgia, serif';
+  ctx.fillText('The Lantern Coast could not be drawn', 640, 360);
+  ctx.font = '600 18px "Trebuchet MS", sans-serif';
+  ctx.fillText(String(error && error.message ? error.message : error).slice(0, 110), 640, 410);
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
+function runShot(world) {
+  const game = createGame(world, seed);
+  stageShot(game, SHOT_NAMES.includes(shotName) ? shotName : 'coast');
+  renderPlayFrame(ctx, game);
+  window.__shotReady = true;
 }
 
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
+function runGame(world) {
+  let game = createGame(world, seed);
+  const audio = createAudio();
+  const input = createInput(canvas, () => audio.unlock());
   let last = performance.now();
+  let frameCount = 0;
 
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
-      return;
-    }
-    const events = world.step(STEP, input.direction(), false);
-    if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
-      }
-    } else {
-      accumulator = 0;
-    }
-    renderer.draw(world.state, screen, best);
-  }
-
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
+  // leaving the tab pauses the adventure rather than letting the day run on without you
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
+    if (document.hidden && game.mode === 'play' && !game.atlasOpen) game.paused = true;
   });
 
-  announce('Block Dodger. Press Space or click to start.');
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    const controls = input.read();
+
+    if (game.mode === 'title' && (controls.startPressed || controls.clickPressed)) {
+      game.mode = 'play';
+      audio.unlock();
+      game.events.push({ type: 'click' });
+    }
+    if (controls.mutePressed) {
+      game.muted = audio.toggleMute();
+      if (game.mode === 'play') addToast(game, game.muted ? 'Sound off' : 'Sound on', 'info', 1.6);
+    }
+    if (controls.restartPressed && game.mode === 'play') {
+      game = createGame(world, seed);
+      game.mode = 'play';
+      game.muted = audio.isMuted();
+    }
+
+    stepGame(game, controls, dt);
+
+    audio.handleEvents(game.events);
+    game.events.length = 0;
+    audio.setScooterLevel(game.audioLevel.scooter);
+    if (frameCount++ % 30 === 0) audio.setEnvironment({ sea: seaProximity(game.player.x, game.player.y), wind: game.rider ? 0.7 : 0.3 });
+
+    if (game.mode === 'title') renderTitleScreen(ctx, game);
+    else renderPlayFrame(ctx, game);
+    requestAnimationFrame(frame);
+  }
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+// let the browser paint once before the (few hundred ms) world build starts
+ctx.fillStyle = '#1f6aa5';
+ctx.fillRect(0, 0, 1280, 800);
+ctx.fillStyle = '#fff4d6';
+ctx.font = 'italic 700 34px Georgia, serif';
+ctx.textAlign = 'center';
+ctx.fillText('Painting the Lantern Coast…', 640, 400);
+setTimeout(() => {
+  try {
+    const world = buildWorld();
+    if (shotName) runShot(world);
+    else runGame(world);
+  } catch (error) {
+    showFailure(error);
+    if (shotName) window.__shotReady = true; // never leave a screenshot run waiting forever
+  }
+}, 30);

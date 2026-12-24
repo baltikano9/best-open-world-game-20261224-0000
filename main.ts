@@ -1,19 +1,18 @@
-// A working best-game-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Block Dodger, a
-// plain 2D canvas game where a paddle dodges falling blocks and catches coins, with a title screen,
-// score, lives and levels, game over and restart, flat colours and no sound. Build your own game
-// (any genre, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// Saltwind Atlas: The Lantern Coast, an entry for best-open-world-game-20261224-0000 (Node 22,
+// standard library only). The game is this directory's game/ folder: a top-down open world on one
+// plain 2D canvas, vector-drawn, no library and no network request, loaded offline by a desktop
+// browser from game/index.html and its ES modules. Cross a storybook coast on foot, by teal
+// scooter or by rowboat, and light the seven Lanterns of the Coast before the festival.
+// This program hands it in: it copies game/ and screenshots/ from beside this file to /output and
+// writes /output/dossier.json, the summary the judge reads, with the vendored make.fun library.
+// shots.json lists the four staged screenshots (?shot=coast|atlas|ride|festival) to capture.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -26,6 +25,8 @@ mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+
+warnAboutMissingShots(here);
 
 // The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
 // scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
@@ -49,6 +50,22 @@ try {
   // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
+}
+
+/**
+ * Before the dossier is built, says which screenshots listed in shots.json are not in screenshots/ yet, so a missing
+ * capture shows up here and not as a surprise at the grader. Only warns; it never stops the hand-in.
+ */
+function warnAboutMissingShots(root: string): void {
+  const listPath = join(root, 'shots.json');
+  if (!existsSync(listPath)) return;
+  try {
+    const wanted = JSON.parse(readFileSync(listPath, 'utf8')) as { name: string }[];
+    const missing = wanted.map((shot) => shot.name).filter((name) => !existsSync(join(root, 'screenshots', name)));
+    if (missing.length > 0) console.warn(`main.ts: shots.json lists ${missing.length} screenshot(s) not yet in screenshots/: ${missing.join(', ')}`);
+  } catch (err) {
+    console.warn(`main.ts: could not read shots.json (${(err as Error).message})`);
+  }
 }
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
